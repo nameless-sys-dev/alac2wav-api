@@ -15,28 +15,91 @@ A serverless FastAPI service deployed on [Modal](https://modal.com) for bit-exac
   - Runs automatically before returning files from `/wav-to-alac` and is exposed directly via `/verify-alac`.
 - **Large File Support:** Streams uploads up to 1 GiB in 4 MiB chunks and supports RF64 WAV and ZIP64 archives for outputs exceeding 4 GiB.
 
-## Requirements & Deployment
+## Repository Structure
+
+```text
+.
+├── .github/
+│   └── workflows/
+│       └── ci.yml        # GitHub Actions workflow for offline pytest runs
+├── .gitignore
+├── .python-version       # Pins Python 3.12 for uv
+├── pyproject.toml        # Project dependencies and pytest configuration
+├── uv.lock               # Locked dependency graph for reproducible installs
+├── app.py                # Modal + FastAPI application
+└── tests/
+    ├── __init__.py
+    ├── conftest.py       # Local FastAPI test client & synthetic WAV/image fixtures
+    └── test_api.py       # Offline unit and round-trip verification tests
+```
+
+## Requirements & Setup
 
 ### Prerequisites
 
-- Python 3.12+
-- A [Modal](https://modal.com) account and CLI (`pip install modal && modal setup`)
+- [uv](https://docs.astral.sh/uv/) (manages Python 3.12 and virtual environments automatically)
+- `ffmpeg` and `ffprobe` on your `PATH` (for running media conversion tests locally)
+- A [Modal](https://modal.com) account (for cloud deployment)
 
-All runtime dependencies (`ubuntu:24.04`, `ffmpeg`/`ffprobe`, `fastapi`, `python-multipart`, and `mutagen==1.47.0`) are defined in the Modal container image and provisioned automatically on deployment.
+### Local Installation
 
-### Local Development & Deployment
+Clone the repository and sync dependencies from `uv.lock`:
+
+```bash
+uv sync
+```
+
+If you modify dependencies in `pyproject.toml`, update the lockfile with:
+
+```bash
+uv lock
+```
+
+### Modal Development & Deployment
+
+Authenticate with Modal once:
+
+```bash
+uv run modal setup
+```
 
 Run an ephemeral development server:
 
 ```bash
-modal serve "app (2).py"
+uv run modal serve app.py
 ```
 
 Deploy to production:
 
 ```bash
-modal deploy "app (2).py"
+uv run modal deploy app.py
 ```
+
+> **Note on Modal Image Builds:** The container image uses `ubuntu:24.04` with Python 3.12, `.uv_pip_install(...)`, and fast `ffmpeg`/`ffprobe` provisioning (either via regional Ubuntu mirrors with IPv4 forced or static `portable-ffmpeg` binaries) to avoid slow `apt` stalls during image builds.
+
+## Testing & Continuous Integration
+
+### Running Offline Unit Tests Locally
+
+The test suite unwraps the local FastAPI app directly from `@modal.asgi_app()` and generates synthetic PCM WAV, PNG, JPEG, and M4A fixtures in memory—no Modal credentials or internet access are required:
+
+```bash
+uv run pytest -v
+```
+
+The test suite in `tests/test_api.py` covers:
+- OpenAPI route registration and input validation (`413` size limits for audio and `tags.json`, `415` empty or non-ALAC uploads).
+- Bit-exact `WAV → ALAC → WAV` round-trips across 8-, 16-, and 24-bit depths and up to 8 channels.
+- `MP4/iTunes` metadata (`tags.json`), `MP4FreeForm` atoms, and multi-cover (`cover-01.png`, `cover-02.jpg`) preservation.
+- Standalone and reference-WAV verification via `/verify-alac`, including detection of mismatched audio and corrupted bitstreams.
+- Rejection of unsupported inputs (32-bit integer WAV, >8-channel WAV, and non-JPEG/PNG cover artwork).
+
+### GitHub Actions CI
+
+`.github/workflows/ci.yml` runs on pushes to `main` and all pull requests:
+1. Verifies `ffmpeg` and `ffprobe` are available on the `ubuntu-latest` runner (skipping `apt-get` when pre-installed, with a fast IPv4 mirror fallback if missing).
+2. Installs Python 3.12 and locked dependencies via `uv sync --locked`.
+3. Executes `uv run pytest -v`.
 
 ## API Reference
 
@@ -46,7 +109,7 @@ Converts a single-stream ALAC `.m4a` file into a `ZIP_STORED` archive (`converte
 
 **Request (`multipart/form-data`):**
 
-* `file` *(required)*: Source `.m4a` file containing a single 16-, 20-, or 24-bit ALAC stream.
+- `file` *(required)*: Source `.m4a` file containing a single 16-, 20-, or 24-bit ALAC stream.
 
 **Example:**
 
@@ -58,10 +121,10 @@ curl -X POST "https://<your-modal-url>/convert" \
 
 **Response Headers:**
 
-* `X-Source-Bit-Depth`: Original ALAC bit depth (`16`, `20`, or `24`)
-* `X-WAV-Bit-Depth`: Output PCM WAV bit depth (`16` or `24`)
-* `X-Audio-Sample-Rate`: Sample rate in Hz
-* `X-Audio-Channels`: Number of audio channels
+- `X-Source-Bit-Depth`: Original ALAC bit depth (`16`, `20`, or `24`)
+- `X-WAV-Bit-Depth`: Output PCM WAV bit depth (`16` or `24`)
+- `X-Audio-Sample-Rate`: Sample rate in Hz
+- `X-Audio-Channels`: Number of audio channels
 
 ---
 
@@ -71,9 +134,9 @@ Converts an uncompressed integer PCM WAV file into a verified `audio.m4a` file, 
 
 **Request (`multipart/form-data`):**
 
-* `file` *(required)*: Source 8-, 16-, 20-, or 24-bit integer PCM `.wav` file (1–8 channels).
-* `tags` *(optional)*: `tags.json` sidecar file (`MP4/iTunes` format).
-* `covers` *(optional, repeatable)*: One or more JPEG or PNG cover image files.
+- `file` *(required)*: Source 8-, 16-, 20-, or 24-bit integer PCM `.wav` file (1–8 channels).
+- `tags` *(optional)*: `tags.json` sidecar file (`MP4/iTunes` format).
+- `covers` *(optional, repeatable)*: One or more JPEG or PNG cover image files.
 
 **Example:**
 
@@ -87,11 +150,13 @@ curl -X POST "https://<your-modal-url>/wav-to-alac" \
 
 **Response Headers:**
 
-* `X-ALAC-Verified`: `true` once structural and PCM round-trip verification succeeds
-* `X-Verified-PCM-SHA256`: SHA-256 digest of the verified decoded PCM stream
-* `X-Source-Bit-Depth`: Input WAV bit depth (`8`, `16`, `20`, or `24`)
-* `X-Audio-Sample-Rate`: Sample rate in Hz
-* `X-Audio-Channels`: Number of audio channels
+- `X-ALAC-Verified`: `true` once structural and PCM round-trip verification succeeds
+- `X-Verified-PCM-SHA256`: SHA-256 digest of the verified decoded PCM stream
+- `X-Source-Bit-Depth`: Input WAV bit depth (`8`, `16`, `20`, or `24`)
+- `X-ALAC-Bit-Depth`: Encoded ALAC bit depth (`16`, `20`, or `24`)
+- `X-Audio-Sample-Rate`: Sample rate in Hz
+- `X-Audio-Channels`: Number of audio channels
+- `X-Audio-Samples`: Total samples per channel
 
 ---
 
@@ -101,8 +166,8 @@ Inspects an `.m4a` ALAC file for container integrity, valid stream metadata, err
 
 **Request (`multipart/form-data`):**
 
-* `file` *(required)*: `.m4a` file to verify.
-* `reference_wav` *(optional)*: Original PCM `.wav` file to confirm identical decoded PCM SHA-256 hashes.
+- `file` *(required)*: `.m4a` file to verify.
+- `reference_wav` *(optional)*: Original PCM `.wav` file to confirm identical decoded PCM SHA-256 hashes.
 
 **Example:**
 
@@ -117,9 +182,10 @@ curl -X POST "https://<your-modal-url>/verify-alac" \
 | Status | Meaning |
 | --- | --- |
 | `200` | Conversion or verification succeeded. |
-| `413` | Uploaded payload exceeds `MAX_UPLOAD_BYTES` (default `1 GiB`). |
+| `413` | Uploaded payload exceeds configured limits (`MAX_UPLOAD_BYTES`, `MAX_METADATA_BYTES`, or `MAX_COVER_BYTES`). |
 | `415` | Empty upload, unreadable container, or unsupported audio codec. |
 | `422` | Unsupported bit depth/channel count, multiple audio streams, invalid metadata/artwork, or decoding/verification failure. |
+| `500` | Output ALAC failed post-encode structural or bit-exact PCM verification. |
 | `504` | Media inspection, encoding, or decoding exceeded configured timeouts. |
 
 ## Configuration
@@ -128,10 +194,14 @@ Key operational constants at the top of `app.py`:
 
 | Constant / Setting | Default | Description |
 | --- | --- | --- |
-| `MAX_UPLOAD_BYTES` | `1 << 30` (1 GiB) | Maximum allowed upload size per request. |
+| `MAX_UPLOAD_BYTES` | `1 << 30` (1 GiB) | Maximum allowed audio upload size per request. |
+| `MAX_METADATA_BYTES` | `16 << 20` (16 MiB) | Maximum allowed size for optional `tags.json` uploads. |
+| `MAX_COVER_BYTES` | `32 << 20` (32 MiB) | Maximum allowed size per optional cover image upload. |
 | `PROBE_TIMEOUT_SECONDS` | `15` | Timeout for `ffprobe` container/stream inspection. |
-| `DECODE_TIMEOUT_SECONDS` | `110` | Timeout for `ffmpeg` decode/encode passes. |
+| `DECODE_TIMEOUT_SECONDS` | `110` | Timeout for `ffmpeg` ALAC decoding and checksum verification passes. |
+| `ENCODE_TIMEOUT_SECONDS` | `110` | Timeout for `ffmpeg` WAV-to-ALAC encoding passes. |
 | `COPY_CHUNK_BYTES` | `4 << 20` (4 MiB) | Stream chunk size when spooling uploads to disk. |
-| `cpu` / `memory` | `2` vCPU / `2048` MiB | Modal container compute allocation (`timeout=180`s). |
+| `ALAC_MAX_CHANNELS` | `8` | Maximum supported audio channel count for ALAC encoding. |
+| `cpu` / `memory` | `2` vCPU / `2048` MiB | Modal container compute allocation (`timeout=240`s). |
 | `max_inputs` | `1` | Isolates each request to its own container to avoid CPU contention. |
 | `min_containers` / `max_containers` | `0` / `20` | Autoscaling bounds (`scaledown_window=300`s). |

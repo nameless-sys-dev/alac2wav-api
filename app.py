@@ -23,8 +23,15 @@ ALAC_MAX_CHANNELS = 8
 # Explicitly use Ubuntu, not modal.Image.debian_slim().
 image = (
     modal.Image.from_registry("ubuntu:24.04", add_python="3.12")
-    .apt_install("ffmpeg")  # Includes ffprobe.
-    .pip_install(
+    .run_commands(
+        "sed -i 's|http://archive\\.ubuntu\\.com/ubuntu/|mirror://mirrors.ubuntu.com/mirrors.txt|g' "
+        "/etc/apt/sources.list.d/ubuntu.sources",
+        "apt-get update -qq -o Acquire::ForceIPv4=true -o Acquire::Languages=none",
+        "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "
+        "-o Acquire::ForceIPv4=true ffmpeg",
+        "rm -rf /var/lib/apt/lists/*",
+    )
+    .uv_pip_install(
         "fastapi>=0.115,<1",
         "python-multipart>=0.0.20,<1",
         "mutagen==1.47.0",
