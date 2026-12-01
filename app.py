@@ -23,18 +23,9 @@ EMPTY_PCM_SHA256 = (
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 )
 
-# Explicitly use Ubuntu, not modal.Image.debian_slim().
-# Use Ubuntu's regional mirror selector with IPv4 forced to avoid apt stalls.
 image = (
-    modal.Image.from_registry("ubuntu:24.04", add_python="3.12")
-    .run_commands(
-        "sed -i 's|http://archive\\.ubuntu\\.com/ubuntu/|mirror://mirrors.ubuntu.com/mirrors.txt|g' "
-        "/etc/apt/sources.list.d/ubuntu.sources",
-        "apt-get update -qq -o Acquire::ForceIPv4=true -o Acquire::Languages=none",
-        "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "
-        "-o Acquire::ForceIPv4=true ffmpeg",
-        "rm -rf /var/lib/apt/lists/*",
-    )
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install("ffmpeg")  # Includes ffprobe.
     .uv_pip_install(
         "fastapi>=0.115,<1",
         "python-multipart>=0.0.20,<1",
