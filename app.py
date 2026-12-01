@@ -49,11 +49,13 @@ app = modal.App("alac-wav-converter")
 @modal.asgi_app()
 def api():
     # Imported here so only the Modal package is required locally.
+    from typing import Annotated
+
     from fastapi import FastAPI, File, HTTPException, UploadFile
     from fastapi.responses import FileResponse
     from mutagen import MutagenError
     from mutagen.mp4 import AtomDataType, MP4, MP4Cover, MP4FreeForm
-    from pydantic import BaseModel
+    from pydantic import BaseModel, BeforeValidator
     from starlette.background import BackgroundTask
 
     logger = logging.getLogger("alac-wav-converter")
@@ -71,6 +73,32 @@ def api():
     class ErrorBody(BaseModel):
         # FastAPI validation errors use a list; application errors use a string.
         detail: str | list[dict[str, Any]]
+
+    def empty_str_to_none(value: Any) -> Any:
+        return None if value == "" else value
+
+    def filter_empty_uploads(value: Any) -> Any:
+        if value is None or value == "":
+            return None
+        if isinstance(value, list):
+            cleaned = [item for item in value if item != ""]
+            return cleaned or None
+        return value
+
+    OptionalUploadFile = Annotated[
+        UploadFile | None,
+        BeforeValidator(
+            empty_str_to_none,
+            json_schema_input_type=UploadFile | None,
+        ),
+    ]
+    OptionalUploadFileList = Annotated[
+        list[UploadFile] | None,
+        BeforeValidator(
+            filter_empty_uploads,
+            json_schema_input_type=list[UploadFile] | None,
+        ),
+    ]
 
     class VerificationReport(BaseModel):
         valid: bool
@@ -964,8 +992,8 @@ def api():
     )
     def wav_to_alac(
         file: UploadFile = File(...),
-        tags: UploadFile | None = File(default=None),
-        covers: list[UploadFile] | None = File(default=None),
+        tags: OptionalUploadFile = File(default=None),
+        covers: OptionalUploadFileList = File(default=None),
     ):
         temporary = tempfile.TemporaryDirectory(
             prefix="wav-to-alac-",
@@ -1115,7 +1143,7 @@ def api():
     )
     def verify_alac(
         file: UploadFile = File(...),
-        reference_wav: UploadFile | None = File(default=None),
+        reference_wav: OptionalUploadFile = File(default=None),
     ) -> VerificationReport:
         with tempfile.TemporaryDirectory(
             prefix="verify-alac-",
