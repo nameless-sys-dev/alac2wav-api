@@ -19,8 +19,12 @@ DECODE_TIMEOUT_SECONDS = 110
 ENCODE_TIMEOUT_SECONDS = 110
 COPY_CHUNK_BYTES = 4 << 20
 ALAC_MAX_CHANNELS = 8
+EMPTY_PCM_SHA256 = (
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+)
 
 # Explicitly use Ubuntu, not modal.Image.debian_slim().
+# Use Ubuntu's regional mirror selector with IPv4 forced to avoid apt stalls.
 image = (
     modal.Image.from_registry("ubuntu:24.04", add_python="3.12")
     .run_commands(
@@ -38,7 +42,7 @@ image = (
     )
 )
 
-app = modal.App("alac-to-wav")
+app = modal.App("alac-wav-converter")
 
 
 @app.function(
@@ -159,19 +163,20 @@ def api():
     def save_upload(
         upload: UploadFile,
         destination: Path,
-        max_bytes: int = MAX_UPLOAD_BYTES,
+        max_bytes: int | None = None,
         empty_message: str = "The upload is empty.",
     ) -> int:
+        limit = MAX_UPLOAD_BYTES if max_bytes is None else max_bytes
         size = 0
         try:
             upload.file.seek(0)
             with destination.open("wb") as output:
                 while chunk := upload.file.read(COPY_CHUNK_BYTES):
                     size += len(chunk)
-                    if size > max_bytes:
+                    if size > limit:
                         raise HTTPException(
                             status_code=413,
-                            detail=f"File exceeds {max_bytes} bytes.",
+                            detail=f"File exceeds {limit} bytes.",
                         )
                     output.write(chunk)
 
@@ -397,7 +402,7 @@ def api():
                     "-show_entries",
                     (
                         "stream=index,codec_name,sample_rate,channels,"
-                        "bits_per_raw_sample,nb_samples"
+                        "bits_per_raw_sample,nb_samples,duration_ts"
                     ),
                     "-of", "json",
                     str(source),
@@ -448,12 +453,18 @@ def api():
                 detail="The ALAC sample rate or channel count is invalid.",
             )
 
+        # FFmpeg 6.1+ omits nb_samples when -ignore_editlist 1 is active,
+        # while duration_ts reports the track duration in sample units.
+        nb_samples = integer(stream.get("nb_samples"))
+        if nb_samples <= 0:
+            nb_samples = integer(stream.get("duration_ts"))
+
         return AlacStreamInfo(
             index=integer(stream.get("index")),
             bit_depth=source_bits,
             sample_rate=sample_rate,
             channels=channels,
-            nb_samples=integer(stream.get("nb_samples")),
+            nb_samples=nb_samples,
         )
 
     def probe_wav_stream(source: Path) -> WavStreamInfo:
@@ -652,12 +663,6 @@ def api():
             invalid_stream_status=failure_status,
         )
 
-        if alac_info.nb_samples <= 0:
-            raise HTTPException(
-                status_code=422 if expected_wav is not None else failure_status,
-                detail="Audio stream contains zero samples.",
-            )
-
         if expected_wav is not None:
             if alac_info.bit_depth != expected_wav.alac_bit_depth:
                 raise HTTPException(
@@ -711,6 +716,12 @@ def api():
             error_status=failure_status,
             error_message="ALAC verification decoding failed; bitstream is corrupt.",
         )
+
+        if alac_pcm_sha256 == EMPTY_PCM_SHA256:
+            raise HTTPException(
+                status_code=422 if expected_wav is not None else failure_status,
+                detail="Audio stream contains zero samples.",
+            )
 
         # 4. If a source/reference PCM checksum is provided, require bit-exact equality.
         if (
