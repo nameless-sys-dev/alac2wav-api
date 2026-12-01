@@ -31,7 +31,7 @@ image = (
     )
 )
 
-app = modal.App("alac-wav-converter")
+app = modal.App("alac-to-wav")
 
 
 @app.function(
