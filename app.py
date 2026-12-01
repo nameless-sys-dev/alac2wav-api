@@ -49,6 +49,7 @@ app = modal.App("alac-wav-converter")
 @modal.asgi_app()
 def api():
     # Imported here so only the Modal package is required locally.
+    import io
     from typing import Annotated
 
     from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -74,29 +75,48 @@ def api():
         # FastAPI validation errors use a list; application errors use a string.
         detail: str | list[dict[str, Any]]
 
-    def empty_str_to_none(value: Any) -> Any:
-        return None if value == "" else value
+    def str_to_upload_file(value: str, filename: str = "upload.bin") -> UploadFile:
+        # Starlette decodes multipart fields lacking a `filename` as latin-1 str.
+        try:
+            raw = value.encode("latin-1")
+        except UnicodeEncodeError:
+            raw = value.encode("utf-8")
+        return UploadFile(filename=filename, file=io.BytesIO(raw))
 
-    def filter_empty_uploads(value: Any) -> Any:
+    def coerce_optional_upload(value: Any) -> Any:
         if value is None or value == "":
             return None
-        if isinstance(value, list):
-            cleaned = [item for item in value if item != ""]
-            return cleaned or None
+        if isinstance(value, str):
+            return str_to_upload_file(value)
         return value
+
+    def coerce_upload_list(value: Any) -> Any:
+        if value is None or value == "":
+            return []
+        if not isinstance(value, list):
+            value = [value]
+        uploads: list[Any] = []
+        for item in value:
+            if item is None or item == "":
+                continue
+            if isinstance(item, str):
+                uploads.append(str_to_upload_file(item))
+            else:
+                uploads.append(item)
+        return uploads
 
     OptionalUploadFile = Annotated[
         UploadFile | None,
         BeforeValidator(
-            empty_str_to_none,
-            json_schema_input_type=UploadFile | None,
+            coerce_optional_upload,
+            json_schema_input_type=UploadFile,
         ),
     ]
     OptionalUploadFileList = Annotated[
-        list[UploadFile] | None,
+        list[UploadFile],
         BeforeValidator(
-            filter_empty_uploads,
-            json_schema_input_type=list[UploadFile] | None,
+            coerce_upload_list,
+            json_schema_input_type=list[UploadFile],
         ),
     ]
 
@@ -993,7 +1013,7 @@ def api():
     def wav_to_alac(
         file: UploadFile = File(...),
         tags: OptionalUploadFile = File(default=None),
-        covers: OptionalUploadFileList = File(default=None),
+        covers: OptionalUploadFileList = File(default=[]),
     ):
         temporary = tempfile.TemporaryDirectory(
             prefix="wav-to-alac-",
